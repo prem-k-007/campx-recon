@@ -81,7 +81,7 @@ jobs:
           unzip -q tools/jadx.zip -d tools
 
           curl -fL \
-            https://github.com/baksmali/smali/releases/download/v3.0.10/baksmali-3.0.10-fat-release.jar \
+            https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar \
             -o tools/baksmali.jar
 
           echo "37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  tools/baksmali.jar" \
