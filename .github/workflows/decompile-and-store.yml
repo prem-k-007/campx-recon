@@ -87,7 +87,10 @@ jobs:
           echo "37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  tools/baksmali.jar" \
             | sha256sum -c -
 
-          chmod +x tools/jadx-1.5.7/bin/jadx
+          JADX_BIN="$(find tools -type f -path '*/bin/jadx' -print -quit)"
+          test -n "$JADX_BIN"
+          chmod +x "$JADX_BIN"
+          echo "JADX_BIN=$JADX_BIN" >> "$GITHUB_ENV"
 
       - name: Extract original DEX files
         run: |
@@ -148,7 +151,7 @@ jobs:
             find output/original-dex -type f -name '*.dex' | sort
           )
 
-          tools/jadx-1.5.7/bin/jadx \
+          "$JADX_BIN" \
             --show-bad-code \
             -d output/jadx-java \
             "${dex_files[@]}"
