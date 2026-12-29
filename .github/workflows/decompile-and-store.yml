@@ -151,10 +151,23 @@ jobs:
             find output/original-dex -type f -name '*.dex' | sort
           )
 
-          "$JADX_BIN" \
+          if "$JADX_BIN" \
             --show-bad-code \
             -d output/jadx-java \
-            "${dex_files[@]}"
+            "${dex_files[@]}"; then
+            echo "JADX completed without reported errors."
+          else
+            JADX_STATUS=$?
+            if [ "$JADX_STATUS" -ne 3 ]; then
+              echo "JADX failed with unexpected exit code $JADX_STATUS"
+              exit "$JADX_STATUS"
+            fi
+            echo "::warning::JADX reported recoverable decompilation errors (exit 3); checking generated output."
+          fi
+
+          JAVA_COUNT="$(find output/jadx-java -type f -name '*.java' | wc -l)"
+          echo "Generated $JAVA_COUNT Java source file(s)"
+          test "$JAVA_COUNT" -gt 0
 
       - name: Create archives and checksums
         run: |
