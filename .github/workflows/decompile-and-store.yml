@@ -1,0 +1,215 @@
+name: Decompile and store CampX
+
+on:
+  workflow_dispatch:
+    inputs:
+      output_tag:
+        description: Release tag for decompiled outputs
+        required: true
+        default: decompiled-v1.0
+
+permissions:
+  contents: write
+
+jobs:
+  decompile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install utilities
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip zstd gh
+
+      - name: Download and verify original APK archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p input/archive
+
+          gh release download v1.0 \
+            --repo prem-k-007/campx-recon \
+            --pattern campx-installed-apks.zip \
+            --dir input
+
+          echo "de40931b2f3830dab5408ab00cdd4fb3412286d2189b9390ee7ab427b26b36d8  input/campx-installed-apks.zip" \
+            | sha256sum -c -
+
+          unzip -q input/campx-installed-apks.zip -d input/archive
+
+          verify_apk() {
+            local name="$1"
+            local hash="$2"
+            local file
+
+            file="$(find input/archive -type f -name "$name" -print -quit)"
+            test -n "$file"
+            printf '%s  %s\n' "$hash" "$file" | sha256sum -c -
+          }
+
+          verify_apk base.apk \
+            f48b6f6ac4ee461541720ae045234abcc822e279b41e6a0822c4aafed4e026e1
+
+          verify_apk split_config.arm64_v8a.apk \
+            a7ae0153fb14c5da4e4033f17269f01a4ce13cff2dd3e8079bbd3cd2bff75cb7
+
+          verify_apk split_config.en.apk \
+            7e6ee0dce06163e58dead6171b2a6a233f7bf48a143d7fa607e1bf2d07d8ad95
+
+          verify_apk split_config.xxhdpi.apk \
+            61629f3d049655747e9ca92b7e5c3990bbbea59390f00ab8c9e2ea3794991b06
+
+      - name: Download decompilers
+        run: |
+          set -euo pipefail
+
+          mkdir -p tools
+
+          curl -fL \
+            https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip \
+            -o tools/jadx.zip
+
+          unzip -q tools/jadx.zip -d tools
+
+          curl -fL \
+            https://github.com/baksmali/smali/releases/download/v3.0.10/baksmali-3.0.10-fat-release.jar \
+            -o tools/baksmali.jar
+
+          echo "37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  tools/baksmali.jar" \
+            | sha256sum -c -
+
+          chmod +x tools/jadx-1.5.7/bin/jadx
+
+      - name: Extract original DEX files
+        run: |
+          set -euo pipefail
+
+          mkdir -p output/original-dex
+
+          while IFS= read -r -d '' apk; do
+            apk_name="$(basename "$apk" .apk)"
+
+            while IFS= read -r dex; do
+              [ -n "$dex" ] || continue
+
+              mkdir -p "output/original-dex/$apk_name"
+
+              unzip -p "$apk" "$dex" \
+                > "output/original-dex/$apk_name/$(basename "$dex")"
+
+            done < <(
+              unzip -Z1 "$apk" |
+              grep -E '^classes([0-9]+)?\.dex$' || true
+            )
+
+          done < <(
+            find input/archive -type f -name '*.apk' -print0 | sort -z
+          )
+
+          DEX_COUNT="$(find output/original-dex -type f -name '*.dex' | wc -l)"
+
+          echo "Extracted $DEX_COUNT DEX file(s)"
+          test "$DEX_COUNT" -gt 0
+
+      - name: Generate Smali
+        run: |
+          set -euo pipefail
+
+          mkdir -p output/smali
+
+          while IFS= read -r -d '' dex; do
+            relative="${dex#output/original-dex/}"
+            name="${relative//\//_}"
+            name="${name%.dex}"
+
+            java -jar tools/baksmali.jar disassemble "$dex" \
+              -o "output/smali/$name"
+
+          done < <(
+            find output/original-dex -type f -name '*.dex' -print0
+          )
+
+      - name: Generate JADX Java
+        run: |
+          set -euo pipefail
+
+          mkdir -p output/jadx-java
+
+          mapfile -t dex_files < <(
+            find output/original-dex -type f -name '*.dex' | sort
+          )
+
+          tools/jadx-1.5.7/bin/jadx \
+            --show-bad-code \
+            -d output/jadx-java \
+            "${dex_files[@]}"
+
+      - name: Create archives and checksums
+        run: |
+          set -euo pipefail
+
+          tar --zstd -cf campx-smali.tar.zst \
+            -C output smali
+
+          tar --zstd -cf campx-jadx-java.tar.zst \
+            -C output jadx-java
+
+          tar --zstd -cf campx-original-dex.tar.zst \
+            -C output original-dex
+
+          sha256sum \
+            campx-smali.tar.zst \
+            campx-jadx-java.tar.zst \
+            campx-original-dex.tar.zst \
+            > SHA256SUMS.txt
+
+          cat SHA256SUMS.txt
+
+          for file in campx-*.tar.zst; do
+            size="$(stat -c%s "$file")"
+
+            if [ "$size" -ge 1900000000 ]; then
+              echo "Asset too large: $file"
+              exit 1
+            fi
+          done
+
+      - name: Publish decompiled release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTPUT_TAG: ${{ inputs.output_tag }}
+        run: |
+          set -euo pipefail
+
+          if gh release view "$OUTPUT_TAG" \
+            --repo prem-k-007/campx-recon >/dev/null 2>&1; then
+
+            gh release upload "$OUTPUT_TAG" \
+              campx-smali.tar.zst \
+              campx-jadx-java.tar.zst \
+              campx-original-dex.tar.zst \
+              SHA256SUMS.txt \
+              --repo prem-k-007/campx-recon \
+              --clobber
+
+          else
+
+            gh release create "$OUTPUT_TAG" \
+              campx-smali.tar.zst \
+              campx-jadx-java.tar.zst \
+              campx-original-dex.tar.zst \
+              SHA256SUMS.txt \
+              --repo prem-k-007/campx-recon \
+              --title "CampX decompiled v1.0" \
+              --notes "Verified APK decompilation outputs: Smali, JADX Java, original DEX and checksums."
+
+          fi
