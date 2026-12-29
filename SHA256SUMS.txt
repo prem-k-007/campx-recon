@@ -1,0 +1,4 @@
+f48b6f6ac4ee461541720ae045234abcc822e279b41e6a0822c4aafed4e026e1  apks/base.apk
+a7ae0153fb14c5da4e4033f17269f01a4ce13cff2dd3e8079bbd3cd2bff75cb7  apks/split_config.arm64_v8a.apk
+7e6ee0dce06163e58dead6171b2a6a233f7bf48a143d7fa607e1bf2d07d8ad95  apks/split_config.en.apk
+61629f3d049655747e9ca92b7e5c3990bbbea59390f00ab8c9e2ea3794991b06  apks/split_config.xxhdpi.apk
