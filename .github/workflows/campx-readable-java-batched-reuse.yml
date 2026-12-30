@@ -1,0 +1,624 @@
+name: CampX batched recovery audit (reuse existing decompilers)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Existing run whose prepared inputs and three decompiler artifacts should be reused
+        type: number
+        required: true
+        default: 52649636688
+      output_tag:
+        description: Release tag for the method-level reconstruction audit
+        required: true
+        default: decompiled-v1.0-batched-audit
+      targeted_class_retry_limit:
+        description: Maximum unresolved class families to retry (0 means all)
+        type: number
+        required: true
+        default: 0
+      class_batch_size:
+        description: Maximum class files in each Vineflower batch (25-1000)
+        type: number
+        required: true
+        default: 250
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  audit:
+    name: Reuse outputs, batch-retry unresolved classes, and publish method audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Set up Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install audit utilities and parser
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y zstd gh
+          python3 -m pip install --break-system-packages --disable-pip-version-check tree-sitter tree-sitter-java
+          mkdir -p downloads decompiler-artifacts output reports logs compile-check
+
+      - name: Reuse prepared inputs from the previous run
+        uses: actions/download-artifact@v4
+        with:
+          name: campx-prepared-input
+          path: .
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run_id }}
+
+      - name: Reuse completed CFR, Procyon and Vineflower outputs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: campx-decompiler-*
+          path: decompiler-artifacts
+          merge-multiple: false
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run_id }}
+
+      - name: Extract completed decompiler outputs
+        run: |
+          set -euo pipefail
+          for engine in vineflower cfr procyon; do
+            archive="decompiler-artifacts/campx-decompiler-$engine/decompiler-$engine.tar.zst"
+            test -s "$archive"
+            mkdir -p "output/$engine" "logs/$engine"
+            tar --zstd -xf "$archive" -C output
+            log_archive="decompiler-artifacts/campx-decompiler-$engine/decompiler-$engine-logs.tar.zst"
+            test -s "$log_archive"
+            tar --zstd -xf "$log_archive" -C logs
+          done
+          test -d jars && test -d smali && test -d prior-extracted
+          echo "Source files already generated: $(find output -type f -name '*.java' | wc -l)"
+          echo "DEX methods represented in Smali files: $(find smali -type f -name '*.smali' | wc -l) files"
+
+      - name: Compile-check independent source trees against app and Android API classpaths
+        run: |
+          set -uo pipefail
+          mapfile -t jars < <(find jars -maxdepth 1 -type f -name '*.jar' | sort)
+          APP_CP="$(IFS=:; echo "${jars[*]}"):tools/android-35.jar"
+          : > reports/compile-status.tsv
+          for engine in vineflower cfr procyon; do
+            root="output/$engine"
+            find "$root" -type f -name '*.java' -print | sort > "reports/$engine-sources.txt"
+            count="$(wc -l < "reports/$engine-sources.txt")"
+            if [ "$count" -eq 0 ]; then
+              printf '%s\tNO_SOURCES\t0\n' "$engine" >> reports/compile-status.tsv
+              continue
+            fi
+            mkdir -p "compile-check/$engine"
+            set +e
+            javac -J-Xmx4g -proc:none -Xlint:none -Xmaxerrs 20000 -cp "$APP_CP" -d "compile-check/$engine" @"reports/$engine-sources.txt" > "reports/javac-$engine.log" 2>&1
+            status=$?
+            set -e
+            errors="$(grep -cE '\.java:[0-9]+: error:' "reports/javac-$engine.log" || true)"
+            printf '%s\t%s\t%s\n' "$engine" "$status" "$errors" >> reports/compile-status.tsv
+            echo "$engine compile-check: exit=$status diagnostics=$errors source_files=$count"
+          done
+          cat reports/compile-status.tsv
+
+
+      - name: Build DEX-authoritative method inventory and initial quality audit
+        run: |
+          set -euo pipefail
+          mkdir -p scripts
+          cat > scripts/audit_methods.py <<'PY'
+          import csv, re, hashlib, json, gc
+          from pathlib import Path
+          from collections import defaultdict, Counter
+          from tree_sitter import Language, Parser
+          import tree_sitter_java
+
+          parser = Parser(Language(tree_sitter_java.language()))
+          roots = {
+              "vineflower-targeted": Path("output/vineflower-targeted"),
+              "vineflower": Path("output/vineflower"),
+              "cfr": Path("output/cfr"),
+              "procyon": Path("output/procyon"),
+              "jadx-auto": Path("prior-extracted/jadx-auto"),
+              "jadx-simple": Path("prior-extracted/jadx-simple"),
+              "jadx-high-limit": Path("prior-extracted/jadx-high-limit"),
+              "jadx-restructure": Path("prior-extracted/jadx-restructure"),
+          }
+          priority = {name:i for i,name in enumerate(roots)}
+          out = Path("reports")
+          known_java = {"String","Object","Class","Throwable","Exception","RuntimeException","Error","Boolean","Byte","Character","Short","Integer","Long","Float","Double","Void","Number","Enum","Record","StringBuilder","StringBuffer","CharSequence","Iterable","Comparable","ClassLoader","Thread","Math","System","Builder","Appendable","AutoCloseable","Runnable","Cloneable","Deprecated","Override","SuppressWarnings","FunctionalInterface","Throwable"}
+          prim = {"void":"V","boolean":"Z","byte":"B","char":"C","short":"S","int":"I","long":"J","float":"F","double":"D"}
+          placeholder_re = re.compile(r"JADX ERROR|Method not decompiled|couldn't be decompiled|could not be decompiled|Code decompiled incorrectly|UnsupportedOperationException\s*\(\s*['\"]Method not decompiled|Stub!", re.I)
+          dump_re = re.compile(r"(jadx|vineflower|cfr|procyon).{0,40}(error|exception)|bytecode dump|raw instruction", re.I)
+          reg_re = re.compile(r"\b(?:r|v|var)\d+(?:_\d+)?\b")
+
+          def parse_dex_params(desc):
+              p = desc.split(")",1)[0][1:]
+              result=[]; i=0
+              while i<len(p):
+                  start=i
+                  while i<len(p) and p[i]=='[': i+=1
+                  if i>=len(p): break
+                  if p[i]=='L':
+                      end=p.find(';',i)
+                      if end<0: break
+                      i=end+1
+                  else: i+=1
+                  result.append(p[start:i])
+              return result
+
+          methods = {}
+          for sf in Path("smali").rglob("*.smali"):
+              data = sf.read_text(errors="replace")
+              cm = re.search(r"(?m)^\.class\s+.*?\s+(L[^;\s]+;)", data)
+              if not cm: continue
+              cls = cm.group(1)
+              for line in data.splitlines():
+                  if not line.startswith(".method "): continue
+                  parts=line.split()
+                  if len(parts)<3: continue
+                  token=parts[-1]
+                  mm=re.fullmatch(r"(.+?)\((.*)\)(\S+)",token)
+                  if not mm: continue
+                  name=mm.group(1); desc="("+mm.group(2)+")"+mm.group(3)
+                  flags=parts[1:-1]
+                  concrete=not ("abstract" in flags or "native" in flags)
+                  key=(cls,name,desc)
+                  item=methods.setdefault(key,{"class":cls,"name":name,"descriptor":desc,"arity":len(parse_dex_params(desc)),"flags":" ".join(flags),"concrete":concrete,"smali_paths":set()})
+                  item["concrete"] = item["concrete"] or concrete
+                  item["smali_paths"].add(str(sf))
+
+          class_names={m["class"][1:-1].replace("/",".") for m in methods.values()}
+          known_by_simple=defaultdict(set)
+          for fq in class_names:
+              known_by_simple[fq.rsplit(".",1)[-1].split("$")[-1]].add(fq)
+          overloads=defaultdict(list)
+          for m in methods.values(): overloads[(m["class"],m["name"],m["arity"])].append(m)
+
+          def erase_generics(t):
+              out=[]; depth=0
+              for c in t:
+                  if c=='<': depth+=1
+                  elif c=='>': depth=max(0,depth-1)
+                  elif depth==0: out.append(c)
+              return ''.join(out).replace('? extends ','').replace('? super ','').strip()
+
+          def java_type_to_dex(t, package, imports):
+              if not t: return None
+              t=re.sub(r"@[\w.$]+(?:\([^)]*\))?\s*", "", t)
+              t=re.sub(r"\b(final|volatile|transient)\b", "", t).strip()
+              t=erase_generics(t).replace("...","[]").strip()
+              dims=0
+              while t.endswith("[]"):
+                  dims+=1; t=t[:-2].strip()
+              t=t.replace(" ","")
+              if t in prim: base=prim[t]
+              else:
+                  if not t: return None
+                  if t in imports: fq=imports[t]
+                  elif t.startswith("java.") or t.startswith("javax.") or t.startswith("android."):
+                      fq=t
+                  elif t in known_java: fq="java.lang."+t
+                  elif "." in t:
+                      first,*rest=t.split(".")
+                      if first in imports: fq=imports[first]+"$"+"$".join(rest)
+                      else:
+                          candidate=(package+"." if package else "")+t.replace(".","$")
+                          if candidate in class_names: fq=candidate
+                          else:
+                              options=known_by_simple.get(t.rsplit(".",1)[-1],set())
+                              if len(options)!=1: return None
+                              fq=next(iter(options))
+                  else:
+                      same=(package+"." if package else "")+t
+                      if same in class_names: fq=same
+                      else:
+                          options=known_by_simple.get(t,set())
+                          if len(options)==1: fq=next(iter(options))
+                          elif t and len(t)==1 and t.isupper(): fq="java.lang.Object"
+                          else: return None
+                  base="L"+fq.replace(".","/")+";"
+              return "["*dims+base
+
+          def ntext(src,node): return src[node.start_byte:node.end_byte].decode("utf-8",errors="replace")
+          type_nodes={"class_declaration","interface_declaration","enum_declaration","record_declaration","annotation_type_declaration"}
+          param_nodes={"formal_parameter","spread_parameter"}
+          candidates=defaultdict(list)
+          dataset_stats=Counter()
+
+          for dataset,root in roots.items():
+              files=list(root.rglob("*.java")) if root.exists() else []
+              dataset_stats[dataset+"_files"]=len(files)
+              for jf in files:
+                  try: src=jf.read_bytes()
+                  except OSError: continue
+                  tree=parser.parse(src)
+                  pkgm=re.search(rb"(?m)^\s*package\s+([\w.$]+)\s*;",src)
+                  package=pkgm.group(1).decode() if pkgm else ""
+                  imports={}
+                  for im in re.finditer(rb"(?m)^\s*import\s+(?!static\s+)([\w.$]+)\s*;",src):
+                      fq=im.group(1).decode(); imports[fq.rsplit(".",1)[-1]]=fq
+
+                  def visit_type(node,parent=""):
+                      nn=node.child_by_field_name("name"); body=node.child_by_field_name("body")
+                      if nn is None or body is None: return
+                      simple=ntext(src,nn)
+                      fq=(parent+"$"+simple) if parent else ((package+".") if package else "")+simple
+                      desc="L"+fq.replace(".","/")+";"
+                      for child in body.named_children:
+                          if child.type in type_nodes:
+                              visit_type(child,fq); continue
+                          if child.type=="method_declaration":
+                              nn2=child.child_by_field_name("name"); pn=child.child_by_field_name("parameters"); rn=child.child_by_field_name("type")
+                              if nn2 is None or pn is None or rn is None: continue
+                              method_name=ntext(src,nn2); params=[x for x in pn.named_children if x.type in param_nodes]
+                              ret=java_type_to_dex(ntext(src,rn),package,imports)
+                              result=ret; is_ctor=False
+                          elif child.type=="constructor_declaration":
+                              pn=child.child_by_field_name("parameters")
+                              if pn is None: continue
+                              method_name="<init>"; params=[x for x in pn.named_children if x.type in param_nodes]
+                              result="V"; is_ctor=True
+                          elif child.type=="static_initializer":
+                              method_name="<clinit>"; params=[]; result="V"; is_ctor=False
+                          else: continue
+                          body_node=child.child_by_field_name("body")
+                          if body_node is None and child.type=="static_initializer":
+                              body_node=next((x for x in child.named_children if x.type=="block"),None)
+                          if body_node is None: continue
+                          pd=[]; resolved=True
+                          for pnode in params:
+                              tn=pnode.child_by_field_name("type")
+                              td=java_type_to_dex(ntext(src,tn),package,imports) if tn is not None else None
+                              if td is None: resolved=False; break
+                              pd.append(td)
+                          signature="("+"".join(pd)+")"+(result or "?") if resolved and result else None
+                          snippet=ntext(src,child); btxt=ntext(src,body_node)
+                          flags=[]
+                          if child.has_error: flags.append("parser-error")
+                          if not body_node.named_children or not btxt.strip("{} \t\r\n"): flags.append("empty-body")
+                          if placeholder_re.search(snippet): flags.append("placeholder-marker")
+                          if dump_re.search(snippet): flags.append("decompiler-error-or-bytecode-dump")
+                          if len(btxt.strip())<32: flags.append("tiny-body-review")
+                          if len(body_node.named_children)==1 and re.search(r"\breturn\s+(null|false|true|0|0L)\s*;",btxt): flags.append("trivial-return-review")
+                          if reg_re.search(snippet): flags.append("register-style-identifiers-review")
+                          stmt_count=len(body_node.named_children)
+                          valid=not any(x in flags for x in ("parser-error","empty-body","placeholder-marker","decompiler-error-or-bytecode-dump"))
+                          candidates[(desc,method_name)].append({"dataset":dataset,"path":str(jf),"snippet":snippet,"signature":signature,"arity":len(params),"valid":valid,"flags":flags,"stmt_count":stmt_count,"body_len":len(btxt)})
+                  for top in tree.root_node.named_children:
+                      if top.type in type_nodes: visit_type(top)
+                  del tree
+              gc.collect()
+
+          # Compiler diagnostics are attached to the source file, not treated as proof of semantic equivalence.
+          compile_status={}
+          for engine in ("vineflower","cfr","procyon","vineflower-targeted"):
+              log=out/f"javac-{engine}.log"
+              if not log.exists(): continue
+              text=log.read_text(errors="replace")
+              compile_status[engine]={"global_success":False,"error_files":set(re.findall(r"^(.+?\.java):\d+:\s+error:",text,re.M))}
+              status_file=out/"compile-status.tsv"
+              if status_file.exists():
+                  for row in csv.reader(status_file.open(),delimiter="\t"):
+                      if row and row[0]==engine:
+                          compile_status[engine]["global_success"]=(len(row)>1 and row[1]=="0")
+
+          coverage=[]; all_candidates=[]; unresolved=[]; review=[]; selected_counts=Counter()
+          snippets=Path("best-methods"); snippets.mkdir(exist_ok=True)
+          def rank(c,m):
+              score=1000 if c["signature"]==m["descriptor"] else 0
+              score += 100 if c["valid"] else -500
+              score += (60-priority.get(c["dataset"],50)*8)
+              score += min(c["stmt_count"],25)*3 + min(c["body_len"],3000)//100
+              if c["dataset"] in compile_status:
+                  info=compile_status[c["dataset"]]
+                  if info["global_success"]: score+=120
+                  elif c["path"] in info["error_files"]: score-=120
+              score -= len(c["flags"])*20
+              return score
+
+          for m in methods.values():
+              key=(m["class"],m["name"])
+              possible=candidates.get(key,[])
+              viable=[c for c in possible if c["valid"]]
+              exact=[c for c in viable if c["signature"]==m["descriptor"]]
+              arity=[c for c in possible if c["arity"]==m["arity"]]
+              chosen=max(exact,key=lambda c:rank(c,m)) if exact else None
+              if chosen:
+                  flags=chosen["flags"]
+                  if any(x.endswith("review") for x in flags): status="exact-signature-readable-needs-review"
+                  elif chosen["dataset"] in compile_status and compile_status[chosen["dataset"]]["global_success"]: status="exact-signature-parser-and-tree-compile-clean"
+                  elif chosen["dataset"] in compile_status and chosen["path"] in compile_status[chosen["dataset"]]["error_files"]: status="exact-signature-parser-clean-source-file-compile-errors"
+                  else: status="exact-signature-parser-clean-compile-unverified"
+                  selected_counts[chosen["dataset"]]+=1
+                  sig=m["class"]+"|"+m["name"]+m["descriptor"]
+                  safe=hashlib.sha1(sig.encode()).hexdigest()[:16]
+                  (snippets/(safe+".javafrag")).write_text("// DEX: "+sig+"\n// SOURCE: "+chosen["dataset"]+" :: "+chosen["path"]+"\n// QUALITY FLAGS: "+(",".join(flags) or "none")+"\n\n"+chosen["snippet"]+"\n")
+              elif arity:
+                  chosen=max(arity,key=lambda c:rank(c,m))
+                  if len(overloads[(m["class"],m["name"],m["arity"])])>1: status="ambiguous-overload-candidate"
+                  elif not chosen["valid"] and "placeholder-marker" in chosen["flags"]: status="placeholder-only-candidate"
+                  elif not chosen["valid"]: status="candidate-failed-parser-or-body-quality"
+                  else: status="name-and-arity-only-signature-unverified"
+              else:
+                  chosen=None; status="no-java-candidate"
+              row={"class":m["class"],"name":m["name"],"descriptor":m["descriptor"],"arity":m["arity"],"flags":m["flags"],"concrete":m["concrete"],"status":"no-body-in-dex" if not m["concrete"] else status,"selected_decompiler":chosen["dataset"] if chosen else "","source_file":chosen["path"] if chosen else "","quality_flags":";".join(chosen["flags"]) if chosen else "","smali_paths":";".join(sorted(m["smali_paths"]))}
+              coverage.append(row)
+              if m["concrete"] and row["status"] not in ("exact-signature-parser-and-tree-compile-clean","exact-signature-parser-clean-compile-unverified","exact-signature-readable-needs-review","exact-signature-parser-clean-source-file-compile-errors"):
+                  unresolved.append(row)
+              if m["concrete"] and ("review" in row["status"] or row["quality_flags"]): review.append(row)
+              for c in possible:
+                  all_candidates.append({"class":m["class"],"name":m["name"],"descriptor":m["descriptor"],"candidate_decompiler":c["dataset"],"candidate_signature":c["signature"] or "","candidate_arity":c["arity"],"valid_body":c["valid"],"flags":";".join(c["flags"]),"source_file":c["path"]})
+
+          fields=list(coverage[0].keys()) if coverage else []
+          for filename,rows in (("method-coverage.csv",coverage),("unresolved-methods.csv",unresolved),("needs-human-review.csv",review),("method-candidates.csv",all_candidates)):
+              with (out/filename).open("w",newline="") as f:
+                  if rows:
+                      w=csv.DictWriter(f,fieldnames=list(rows[0].keys())); w.writeheader(); w.writerows(rows)
+                  else: f.write("\n")
+
+          counts=Counter(r["status"] for r in coverage)
+          concrete=sum(bool(m["concrete"]) for m in methods.values())
+          no_body=len(methods)-concrete
+          summary=[
+              "# CampX method-level Java reconstruction audit",
+              "",
+              f"- DEX method declarations: **{len(methods)}**",
+              f"- Concrete methods with DEX code bodies: **{concrete}**",
+              f"- Abstract/native declarations without code bodies: **{no_body}**",
+              "",
+              "## Concrete-method results",
+              "",
+          ]
+          for k in sorted(counts): summary.append(f"- {k}: **{counts[k]}**")
+          summary += ["", "## Selected source candidates by engine", ""]
+          for name in roots: summary.append(f"- {name}: **{selected_counts[name]}** selected methods")
+          summary += ["", "## Interpretation", "", "An exact-signature candidate means the Java AST class/name/parameter+return descriptor matched the DEX declaration. Tree-sitter parsing checks Java syntax structure; javac checks complete source files only and may fail because of missing SDK/library symbols or decompiler defects.", "", "Methods marked `needs-review` are syntactically reconstructed but have warning signs such as extremely short bodies, trivial returns, or register-like identifiers. Name/arity-only matches are not counted as exact signature recoveries. Fallback-mode JADX output is deliberately excluded from readable candidates because it is raw-instruction output.", "", "This is not proof of behavioral equivalence or recovery of original source. The source is reconstructed from compiled bytecode, and obfuscation/compiler transformations may make exact source recovery impossible.", ""]
+          (out/"audit-summary.md").write_text("\n".join(summary))
+          (out/"dataset-stats.json").write_text(json.dumps({"java_file_counts":dict(dataset_stats),"dex_method_count":len(methods),"concrete_method_count":concrete,"abstract_native_count":no_body},indent=2))
+          print("\n".join(summary))
+          print("Dataset scan:",dict(dataset_stats))
+          PY
+          python3 scripts/audit_methods.py
+
+
+      - name: Retry unresolved classes in batched Vineflower runs
+        id: targeted_class_retries
+        timeout-minutes: 180
+        continue-on-error: true
+        env:
+          RETRY_CLASS_LIMIT: ${{ inputs.targeted_class_retry_limit }}
+          CLASS_BATCH_SIZE: ${{ inputs.class_batch_size }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import csv, os, zipfile
+          from pathlib import Path
+          from collections import defaultdict
+
+          jars = sorted(Path("jars").glob("*.jar"))
+          class_to_jar = {}
+          for jar in jars:
+              with zipfile.ZipFile(jar) as z:
+                  for name in z.namelist():
+                      if name.endswith(".class"):
+                          class_to_jar.setdefault(name, str(jar))
+
+          unresolved_methods = defaultdict(list)
+          missing = []
+          accepted = {
+              "exact-signature-parser-and-tree-compile-clean",
+              "exact-signature-parser-clean-compile-unverified",
+          }
+          with open("reports/method-coverage.csv", newline="") as f:
+              for row in csv.DictReader(f):
+                  if row.get("concrete", "").lower() != "true" or row.get("status", "") in accepted:
+                      continue
+                  internal = row["class"][1:-1]
+                  jar = class_to_jar.get(internal + ".class")
+                  if not jar:
+                      missing.append(row)
+                      continue
+                  unresolved_methods[(jar, internal)].append(row)
+
+          # One retry per unresolved class family, rather than a new JVM per method.
+          families = defaultdict(set)
+          family_priority = {}
+          family_method_count = defaultdict(int)
+          for (jar_name, internal), rows in unresolved_methods.items():
+              root = internal.split("$", 1)[0]
+              key = (jar_name, root)
+              family_priority[key] = 0 if root.startswith(("in/campx/", "campx/")) else 1
+              family_method_count[key] += len(rows)
+              with zipfile.ZipFile(jar_name) as z:
+                  members = [n for n in z.namelist() if n.endswith(".class") and (n == root + ".class" or n.startswith(root + "$"))]
+              if not members:
+                  members = [internal + ".class"]
+              families[key].update(members)
+
+          ordered = sorted(families, key=lambda k: (family_priority[k], k[1], k[0]))
+          limit = int(os.environ.get("RETRY_CLASS_LIMIT", "0"))
+          batch_size = int(os.environ.get("CLASS_BATCH_SIZE", "250"))
+          if batch_size < 25 or batch_size > 1000:
+              raise SystemExit("class_batch_size must be between 25 and 1000")
+          selected = ordered if limit <= 0 else ordered[:limit]
+
+          shards = []
+          current = []
+          current_families = []
+          for family in selected:
+              entries = sorted(families[family])
+              if current and len(current) + len(entries) > batch_size:
+                  shards.append((current, current_families))
+                  current, current_families = [], []
+              current.extend((family[0], entry) for entry in entries)
+              current_families.append(family)
+          if current:
+              shards.append((current, current_families))
+
+          shard_root = Path("retry-shards")
+          shard_root.mkdir(exist_ok=True)
+          plan = []
+          for i, (entries, family_keys) in enumerate(shards, 1):
+              shard = shard_root / f"retry-{i:04d}.jar"
+              written = set()
+              with zipfile.ZipFile(shard, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as out:
+                  for source_jar, member in entries:
+                      if member in written:
+                          continue
+                      with zipfile.ZipFile(source_jar) as src:
+                          try:
+                              data = src.read(member)
+                          except KeyError:
+                              continue
+                      out.writestr(member, data)
+                      written.add(member)
+              methods = sum(family_method_count[k] for k in family_keys)
+              plan.append((str(shard), len(written), methods))
+
+          Path("reports/targeted-retry-plan.tsv").write_text(
+              "".join(f"{path}\t{classes}\t{methods}\n" for path, classes, methods in plan)
+          )
+          with open("reports/targeted-retry-not-found.csv", "w", newline="") as f:
+              if missing:
+                  writer = csv.DictWriter(f, fieldnames=list(missing[0]))
+                  writer.writeheader(); writer.writerows(missing)
+              else:
+                  f.write("\n")
+          print(f"Unresolved concrete methods: {sum(map(len, unresolved_methods.values()))}")
+          print(f"Unique unresolved class families: {len(ordered)}")
+          print(f"Scheduled class families: {len(selected)}")
+          print(f"Vineflower retry batches: {len(plan)} (up to {batch_size} class files each)")
+          print(f"Unresolved methods covered by scheduled families: {sum(family_method_count[k] for k in selected)}")
+          print(f"Classes unavailable in converted JARs: {len(missing)}")
+          PY
+
+          mkdir -p output/vineflower-targeted logs/vineflower-targeted
+          mapfile -t all_jars < <(find jars -maxdepth 1 -type f -name '*.jar' | sort)
+          run_shard() {
+            local shard="$1"
+            local key="$(basename "$shard" .jar)"
+            local out="output/vineflower-targeted/$key"
+            mkdir -p "$out"
+            local args=(--include-classpath=1 --include-runtime=current --use-lvt-names=1 --use-method-parameters=1 --verify-merges=1 --verify-pre-post-merges=1 --thread-count=2 --log-level=warn --add-external=tools/android-35.jar)
+            for ext in "${all_jars[@]}"; do args+=("--add-external=$ext"); done
+            echo "START $key $(date -u +%FT%TZ)"
+            if timeout --signal=TERM --kill-after=30s 20m java -Xmx3g -jar tools/vineflower.jar "${args[@]}" "$shard" "$out" >"logs/vineflower-targeted/$key.log" 2>&1; then
+              echo "OK $key" >> logs/vineflower-targeted/status.txt
+              echo "DONE $key java_files=$(find "$out" -type f -name '*.java' | wc -l)"
+            else
+              status=$?
+              echo "FAILED($status) $key" >> logs/vineflower-targeted/status.txt
+              echo "FAILED $key exit=$status"
+            fi
+          }
+
+          active=0
+          while IFS=$'\t' read -r shard class_count method_count; do
+            [ -n "$shard" ] || continue
+            run_shard "$shard" &
+            active=$((active + 1))
+            if [ "$active" -ge 2 ]; then
+              wait -n || true
+              active=$((active - 1))
+            fi
+          done < reports/targeted-retry-plan.tsv
+          wait || true
+          echo "Batched targeted Java files: $(find output/vineflower-targeted -type f -name '*.java' | wc -l)"
+
+      - name: Record retry progress
+        if: always()
+        run: |
+          set -euo pipefail
+          planned="$(wc -l < reports/targeted-retry-plan.tsv 2>/dev/null || echo 0)"
+          attempted="$(grep -cE '^(OK|FAILED)' logs/vineflower-targeted/status.txt 2>/dev/null || echo 0)"
+          java_files="$(find output/vineflower-targeted -type f -name '*.java' 2>/dev/null | wc -l)"
+          {
+            echo "Planned class-batch retries: $planned"
+            echo "Completed batches: $attempted"
+            echo "Remaining batches at checkpoint: $((planned-attempted))"
+            echo "Targeted Java files: $java_files"
+          } | tee reports/targeted-retry-progress.txt
+
+      - name: Compile-check batched Vineflower retry output
+        run: |
+          set -uo pipefail
+          mapfile -t jars < <(find jars -maxdepth 1 -type f -name '*.jar' | sort)
+          APP_CP="$(IFS=:; echo "${jars[*]}"):tools/android-35.jar"
+          mkdir -p compile-check/vineflower-targeted
+          find output/vineflower-targeted -type f -name '*.java' -print | sort > reports/vineflower-targeted-sources.txt
+          count="$(wc -l < reports/vineflower-targeted-sources.txt)"
+          if [ "$count" -gt 0 ]; then
+            set +e
+            javac -J-Xmx3g -proc:none -Xlint:none -Xmaxerrs 10000 -cp "$APP_CP" -d compile-check/vineflower-targeted @reports/vineflower-targeted-sources.txt > reports/javac-vineflower-targeted.log 2>&1
+            status=$?
+            set -e
+            errors="$(grep -cE '\.java:[0-9]+: error:' reports/javac-vineflower-targeted.log || true)"
+            printf 'vineflower-targeted\t%s\t%s\n' "$status" "$errors" >> reports/compile-status.tsv
+            echo "Batched retry compile-check: exit=$status diagnostics=$errors files=$count"
+          else
+            printf 'vineflower-targeted\tNO_SOURCES\t0\n' >> reports/compile-status.tsv
+          fi
+
+      - name: Re-audit all DEX methods after batched recovery
+        run: |
+          set -euo pipefail
+          python3 scripts/audit_methods.py
+
+      - name: Package method fragments, sources and audit
+        run: |
+          set -euo pipefail
+          tar --zstd -cf campx-vineflower-readable-java.tar.zst -C output vineflower
+          tar --zstd -cf campx-vineflower-batched-retry.tar.zst -C output vineflower-targeted
+          tar --zstd -cf campx-cfr-readable-java.tar.zst -C output cfr
+          tar --zstd -cf campx-procyon-readable-java.tar.zst -C output procyon
+          tar --zstd -cf campx-best-method-fragments.tar.zst best-methods
+          tar --zstd -cf campx-smali-authoritative-reference.tar.zst smali
+          tar --zstd -cf campx-method-quality-audit.tar.zst reports logs
+          sha256sum campx-*.tar.zst > SHA256SUMS.txt
+          cat reports/audit-summary.md
+          cat SHA256SUMS.txt
+
+      - name: Upload final audit artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: campx-final-batched-audit
+          path: |
+            campx-vineflower-readable-java.tar.zst
+            campx-vineflower-batched-retry.tar.zst
+            campx-cfr-readable-java.tar.zst
+            campx-procyon-readable-java.tar.zst
+            campx-best-method-fragments.tar.zst
+            campx-smali-authoritative-reference.tar.zst
+            campx-method-quality-audit.tar.zst
+            SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 7
+
+      - name: Publish audited reconstruction release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTPUT_TAG: ${{ inputs.output_tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$OUTPUT_TAG" --repo prem-k-007/campx-recon >/dev/null 2>&1; then
+            echo "Release tag already exists: $OUTPUT_TAG"
+            exit 1
+          fi
+          gh release create "$OUTPUT_TAG" \
+            campx-vineflower-readable-java.tar.zst \
+            campx-vineflower-batched-retry.tar.zst \
+            campx-cfr-readable-java.tar.zst \
+            campx-procyon-readable-java.tar.zst \
+            campx-best-method-fragments.tar.zst \
+            campx-smali-authoritative-reference.tar.zst \
+            campx-method-quality-audit.tar.zst \
+            SHA256SUMS.txt \
+            --repo prem-k-007/campx-recon \
+            --title "CampX batched readable Java reconstruction audit" \
+            --notes "Reuses existing prepared DEX/Smali/JAR and independent decompiler artifacts from a prior run. Unresolved methods are retried by class family in bounded, parallel Vineflower batches rather than one JVM invocation per method. Includes method-level coverage, quality flags, compile diagnostics and source candidates; not a claim of source or behavioral equivalence."
