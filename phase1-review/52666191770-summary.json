@@ -1,0 +1,129 @@
+{
+  "run_id": 52666191770,
+  "summaries": {
+    "control-flow/summary.json": {
+      "stage": "03-control-flow",
+      "concrete_methods_with_code": 56136,
+      "methods_with_basic_block_graph": 56136,
+      "basic_blocks": 221812,
+      "cfg_edges_including_exit_edges": 295111,
+      "dot_graphs_written": 56136,
+      "svg_graphs_rendered": 75,
+      "svg_render_limit": 75,
+      "errors": 0,
+      "elapsed_seconds": 13.75,
+      "note": "Every generated method CFG is preserved as DOT. A bounded subset of the most complex CFGs is rendered to SVG for convenient browsing."
+    },
+    "inventory/summary.json": {
+      "phase": "Phase 1 \u2014 Structural Inspection & Graph Reconstruction",
+      "stage": "01-inventory",
+      "androguard_version": "4.1.4",
+      "dex_files": [
+        {
+          "path": "input/original-dex/original-dex/base/classes.dex",
+          "sha256": "8064f33190377618b20c42052485e7688e88db7d5bf81596eb61471b67341f45",
+          "bytes": 13252884
+        }
+      ],
+      "class_count": 8882,
+      "method_count": 57973,
+      "field_count": 32858,
+      "package_count": 102,
+      "duplicate_class_definitions": 0,
+      "elapsed_seconds": 0.95,
+      "scope_note": "Structural extraction only. No Java source reconstruction or business-logic interpretation."
+    },
+    "relationships/summary.json": {
+      "stage": "02-relationships",
+      "class_nodes": 10121,
+      "class_edges": 50208,
+      "method_nodes_including_external": 65478,
+      "method_call_sites": 201186,
+      "internal_method_nodes": 57973,
+      "internal_method_edges": 122246,
+      "package_nodes": 255,
+      "package_edges": 1744,
+      "instantiation_sites": 12540,
+      "class_constant_sites": 145,
+      "field_access_sites": 103583,
+      "field_access_graph_nodes": 63875,
+      "field_access_graph_edges": 103583,
+      "elapsed_seconds": 32.21,
+      "note": "XREF graphs are static references. Reflection, dynamic dispatch and runtime-generated edges may not be fully resolved."
+    }
+  },
+  "manifests": {
+    "phase1-run-manifest.json": {
+      "phase": "Phase 1 \u2014 Structural Inspection & Graph Reconstruction",
+      "scope": "primary",
+      "dex_files": [
+        {
+          "path": "input/original-dex/original-dex/base/classes.dex",
+          "sha256": "8064f33190377618b20c42052485e7688e88db7d5bf81596eb61471b67341f45",
+          "bytes": 13252884
+        }
+      ],
+      "androguard_version": "4.1.4",
+      "completed_stages": [
+        "01-inventory",
+        "02-relationships",
+        "03-control-flow"
+      ],
+      "stage_summaries": [
+        {
+          "phase": "Phase 1 \u2014 Structural Inspection & Graph Reconstruction",
+          "stage": "01-inventory",
+          "androguard_version": "4.1.4",
+          "dex_files": [
+            {
+              "path": "input/original-dex/original-dex/base/classes.dex",
+              "sha256": "8064f33190377618b20c42052485e7688e88db7d5bf81596eb61471b67341f45",
+              "bytes": 13252884
+            }
+          ],
+          "class_count": 8882,
+          "method_count": 57973,
+          "field_count": 32858,
+          "package_count": 102,
+          "duplicate_class_definitions": 0,
+          "elapsed_seconds": 0.95,
+          "scope_note": "Structural extraction only. No Java source reconstruction or business-logic interpretation."
+        },
+        {
+          "stage": "02-relationships",
+          "class_nodes": 10121,
+          "class_edges": 50208,
+          "method_nodes_including_external": 65478,
+          "method_call_sites": 201186,
+          "internal_method_nodes": 57973,
+          "internal_method_edges": 122246,
+          "package_nodes": 255,
+          "package_edges": 1744,
+          "instantiation_sites": 12540,
+          "class_constant_sites": 145,
+          "field_access_sites": 103583,
+          "field_access_graph_nodes": 63875,
+          "field_access_graph_edges": 103583,
+          "elapsed_seconds": 32.21,
+          "note": "XREF graphs are static references. Reflection, dynamic dispatch and runtime-generated edges may not be fully resolved."
+        },
+        {
+          "stage": "03-control-flow",
+          "concrete_methods_with_code": 56136,
+          "methods_with_basic_block_graph": 56136,
+          "basic_blocks": 221812,
+          "cfg_edges_including_exit_edges": 295111,
+          "dot_graphs_written": 56136,
+          "svg_graphs_rendered": 75,
+          "svg_render_limit": 75,
+          "errors": 0,
+          "elapsed_seconds": 13.75,
+          "note": "Every generated method CFG is preserved as DOT. A bounded subset of the most complex CFGs is rendered to SVG for convenient browsing."
+        }
+      ],
+      "elapsed_seconds": 76.72,
+      "structural_only": true,
+      "no_java_decompilation": true
+    }
+  }
+}
