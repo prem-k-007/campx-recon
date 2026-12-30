@@ -1,0 +1,58 @@
+name: Publish Phase 1 manifest for inspection
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Existing Phase 1 run ID
+        required: true
+        type: string
+        default: "52700975978"
+
+permissions:
+  contents: write
+
+jobs:
+  publish-manifest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Extract manifest from GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+
+          sudo apt-get update -qq
+          sudo apt-get install -y zstd
+
+          mkdir -p /tmp/phase1-record
+
+          gh release download phase1-structural-inspection \
+            --repo "$REPO" \
+            --pattern "phase1-run-record-${RUN_ID}.tar.zst" \
+            --dir /tmp/phase1-record
+
+          tar --zstd -xf \
+            "/tmp/phase1-record/phase1-run-record-${RUN_ID}.tar.zst" \
+            -C /tmp/phase1-record
+
+          MANIFEST="$(find /tmp/phase1-record -name phase1-run-manifest.json -print -quit)"
+          test -n "$MANIFEST"
+
+          DEST="phase1-review/${RUN_ID}-summary.json"
+          CONTENT="$(base64 -w 0 "$MANIFEST")"
+          API_PATH="repos/${REPO}/contents/${DEST}"
+
+          SHA="$(gh api "$API_PATH" --jq .sha 2>/dev/null || true)"
+
+          args=(-X PUT "$API_PATH"
+            -f "message=Publish Phase 1 run ${RUN_ID} manifest"
+            -f "content=${CONTENT}"
+            -f "branch=main")
+
+          [ -z "$SHA" ] || args+=(-f "sha=$SHA")
+
+          gh api "${args[@]}" --jq '"Published: " + .content.path'
