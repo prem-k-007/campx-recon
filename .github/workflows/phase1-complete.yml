@@ -1,0 +1,153 @@
+name: CampX Phase 1 - COMPLETE all-seven-DEX analysis
+
+on:
+  workflow_dispatch:
+    inputs:
+      render_limit:
+        description: Number of complex method CFGs to render as SVG; DOT is generated for every method
+        type: number
+        required: true
+        default: 75
+      checkpoint_tag:
+        description: Persistent GitHub Release tag for Phase 1 output
+        type: string
+        required: true
+        default: phase1-structural-inspection
+
+permissions:
+  contents: write
+
+jobs:
+  complete-phase1:
+    name: Complete seven-DEX structural reconstruction
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      CHECKPOINT_TAG: ${{ inputs.checkpoint_tag }}
+      RENDER_LIMIT: ${{ inputs.render_limit }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install analysis dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y graphviz zstd gh unzip python3-venv
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --upgrade --no-cache-dir pip
+          .venv/bin/python -m pip install --no-cache-dir "androguard==4.1.4" "networkx>=3,<4"
+          .venv/bin/python -m pip check
+          .venv/bin/python - <<'PY'
+          import androguard, networkx
+          print("Androguard:", getattr(androguard, "__version__", "unknown"))
+          print("NetworkX:", networkx.__version__)
+          PY
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          dot -V
+          gh --version
+          .venv/bin/python -m py_compile scripts/phase1_androguard.py scripts/phase1_complete.py
+
+      - name: Download and verify preserved original DEX archive
+        run: |
+          set -euo pipefail
+          mkdir -p input/original-dex selected
+          gh release download decompiled-v1.0 \
+            --repo "$REPO" \
+            --pattern campx-original-dex.tar.zst \
+            --dir input
+          echo "416a2933206c27625a1be2d5263045ac6dd55317530c04844fc1c9d1a924f2bb  input/campx-original-dex.tar.zst" | sha256sum -c -
+          echo "416a2933206c27625a1be2d5263045ac6dd55317530c04844fc1c9d1a924f2bb  input/campx-original-dex.tar.zst" > input/campx-original-dex.tar.zst.sha256
+          tar --zstd -xf input/campx-original-dex.tar.zst -C input/original-dex
+          find input/original-dex -type f -name '*.dex' -print | sort > selected/all-dex-files.txt
+          test "$(wc -l < selected/all-dex-files.txt)" -eq 7
+          cp selected/all-dex-files.txt selected/selected-dex-files.txt
+          echo "Verified all seven original DEX files:"
+          cat selected/selected-dex-files.txt
+
+      - name: Download and verify original installed APK archive
+        run: |
+          set -euo pipefail
+          mkdir -p input/original-apk
+          gh release download v1.0 \
+            --repo "$REPO" \
+            --pattern campx-installed-apks.zip \
+            --dir input/original-apk
+          echo "de40931b2f3830dab5408ab00cdd4fb3412286d2189b9390ee7ab427b26b36d8  input/original-apk/campx-installed-apks.zip" | sha256sum -c -
+          mapfile -t base_entries < <(unzip -Z1 input/original-apk/campx-installed-apks.zip | grep -E '(^|/)base\.apk$')
+          test "${#base_entries[@]}" -eq 1
+          unzip -p input/original-apk/campx-installed-apks.zip "${base_entries[0]}" > input/base.apk
+          test -s input/base.apk
+          sha256sum input/base.apk | tee input/base.apk.sha256
+
+      - name: Create or reuse persistent Phase 1 release
+        run: |
+          set -euo pipefail
+          if ! gh release view "$CHECKPOINT_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$CHECKPOINT_TAG" \
+              --repo "$REPO" \
+              --title "CampX Phase 1 - Complete Structural Inspection & Graph Reconstruction" \
+              --notes "One-run, all-seven-DEX structural analysis. The original DEX/Smali baseline is preserved in decompiled-v1.0. No Java source reconstruction, app-semantic interpretation or app patching is performed."
+          fi
+          mkdir -p persistent-source
+          cp scripts/phase1_androguard.py scripts/phase1_complete.py .github/workflows/phase1-complete.yml persistent-source/
+          printf 'Phase 1 complete source snapshot\nAndroguard 4.1.4\nAll seven original DEX files\nWorkflow run: %s\n' "$GITHUB_RUN_ID" > persistent-source/README.txt
+          tar --zstd -cf "phase1-complete-source-${GITHUB_RUN_ID}.tar.zst" persistent-source
+          gh release upload "$CHECKPOINT_TAG" "phase1-complete-source-${GITHUB_RUN_ID}.tar.zst" --repo "$REPO" --clobber
+
+      - name: Execute all seven Phase 1 stages in one run
+        run: |
+          set -euo pipefail
+          mapfile -t dex_files < selected/selected-dex-files.txt
+          args=()
+          for dex in "${dex_files[@]}"; do args+=(--dex "$dex"); done
+          python3 scripts/phase1_complete.py \
+            "${args[@]}" \
+            --apk input/base.apk \
+            --out structural-output \
+            --repo "$REPO" \
+            --release-tag "$CHECKPOINT_TAG" \
+            --run-id "$GITHUB_RUN_ID" \
+            --render-limit "$RENDER_LIMIT" \
+            2>&1 | tee "phase1-analysis-${GITHUB_RUN_ID}.log"
+
+      - name: Publish compact run manifest into repository
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ ! -s structural-output/phase1-run-manifest.json ]; then
+            echo "No consolidated manifest was produced; the run record step will preserve the available logs."
+            exit 0
+          fi
+          mkdir -p phase1-review
+          summary="phase1-review/${GITHUB_RUN_ID}-summary.json"
+          cp structural-output/phase1-run-manifest.json "$summary"
+          encoded="$(base64 -w0 "$summary")"
+          gh api --method PUT "repos/${REPO}/contents/${summary}" \
+            -f message="Publish complete Phase 1 summary for run ${GITHUB_RUN_ID}" \
+            -f content="$encoded" \
+            -f branch=main
+
+      - name: Persist final run record even if analysis fails
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p final-run-record
+          {
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "repository=${REPO}"
+            echo "run_status=${{ job.status }}"
+            echo "dex_scope=all-seven"
+          } > final-run-record/run-status.txt
+          cp -f "phase1-analysis-${GITHUB_RUN_ID}.log" final-run-record/ 2>/dev/null || true
+          cp -f selected/selected-dex-files.txt selected/all-dex-files.txt final-run-record/ 2>/dev/null || true
+          cp -f input/campx-original-dex.tar.zst.sha256 final-run-record/ 2>/dev/null || true
+          cp -f input/base.apk.sha256 final-run-record/ 2>/dev/null || true
+          cp -f structural-output/phase1-run-manifest.json final-run-record/ 2>/dev/null || true
+          tar --zstd -cf "phase1-run-record-${GITHUB_RUN_ID}.tar.zst" final-run-record
+          if gh release view "$CHECKPOINT_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$CHECKPOINT_TAG" "phase1-run-record-${GITHUB_RUN_ID}.tar.zst" --repo "$REPO" --clobber || true
+          fi
