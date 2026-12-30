@@ -1,0 +1,225 @@
+name: Deep CampX JADX recovery experiments
+
+on:
+  workflow_dispatch:
+    inputs:
+      output_tag:
+        description: New release tag for experimental outputs
+        required: true
+        default: decompiled-v1.0-deep-recovery
+
+permissions:
+  contents: write
+
+jobs:
+  experiment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install utilities
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y unzip zstd gh
+
+      - name: Download and verify original DEX
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p input diagnostics output
+          gh release download decompiled-v1.0 \
+            --repo prem-k-007/campx-recon \
+            --pattern campx-original-dex.tar.zst \
+            --dir input
+          echo "416a2933206c27625a1be2d5263045ac6dd55317530c04844fc1c9d1a924f2bb  input/campx-original-dex.tar.zst" \
+            | sha256sum -c -
+          mkdir -p input/extracted
+          tar --zstd -xf input/campx-original-dex.tar.zst -C input/extracted
+          DEX_COUNT="$(find input/extracted -type f -name '*.dex' | wc -l)"
+          echo "DEX files: $DEX_COUNT"
+          test "$DEX_COUNT" -eq 7
+
+      - name: Download JADX
+        run: |
+          set -euo pipefail
+          mkdir -p tools
+          curl -fL https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip -o tools/jadx.zip
+          unzip -q tools/jadx.zip -d tools
+          JADX_BIN="$(find tools -type f -path '*/bin/jadx' -print -quit)"
+          test -n "$JADX_BIN"
+          chmod +x "$JADX_BIN"
+          echo "JADX_BIN=$JADX_BIN" >> "$GITHUB_ENV"
+          "$JADX_BIN" --version
+
+      - name: Run isolated experiments
+        run: |
+          set -euo pipefail
+          mapfile -t dex_files < <(find input/extracted -type f -name '*.dex' | sort)
+
+          run_jadx() {
+            label="$1"
+            shift
+            mkdir -p "output/$label"
+            echo "===== START $label ====="
+            set +e
+            "$JADX_BIN" --show-bad-code --log-level ERROR "$@" \
+              -d "output/$label" "${dex_files[@]}" \
+              > "diagnostics/$label.log" 2>&1
+            jadx_status=$?
+            set -e
+            if [ "$jadx_status" -ne 0 ] && [ "$jadx_status" -ne 3 ]; then
+              echo "Unexpected JADX exit in $label: $jadx_status"
+              tail -n 80 "diagnostics/$label.log"
+              exit "$jadx_status"
+            fi
+            java_count="$(find "output/$label" -type f -name '*.java' | wc -l)"
+            error_count="$(sed -n 's/.*finished with errors, count: \([0-9]*\).*/\1/p' \
+              "diagnostics/$label.log" | tail -n 1)"
+            error_count="${error_count:-0}"
+            printf '%s,%s,%s,%s\n' "$label" "$java_count" "$error_count" "$jadx_status" \
+              >> diagnostics/experiment-summary.csv
+            echo "$label: Java=$java_count errors=$error_count exit=$jadx_status"
+            test "$java_count" -gt 0
+          }
+
+          echo "experiment,java_files,jadx_errors,exit_code" > diagnostics/experiment-summary.csv
+
+          # Test whether a higher cap recovers methods hitting JADX's type-update limit.
+          run_jadx simple-high-type-limit \
+            --decompilation-mode simple \
+            --type-update-limit 50000
+
+          # Avoid transformations implicated in Kotlin lambda / method visitor failures.
+          run_jadx restructure-no-inline \
+            --decompilation-mode restructure \
+            --no-inline-kotlin-lambda \
+            --no-inline-methods \
+            --no-inline-anonymous
+
+          # Raw-instruction fallback is a preservation route, not polished Java.
+          run_jadx raw-fallback \
+            --decompilation-mode fallback
+
+          cat diagnostics/experiment-summary.csv
+
+      - name: Classify failures and compare experiments
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import csv
+          import re
+          from collections import Counter
+          from pathlib import Path
+
+          root = Path("diagnostics")
+          labels = [p.stem for p in root.glob("*.log")]
+          method_sets = {}
+          rows = []
+
+          def classify(line):
+              tests = [
+                  ("type-inference-limit", r"type inference failed|updates count limit"),
+                  ("region-limit", r"JadxOverflowException|Regions (?:count|stack) limit"),
+                  ("visitor-exception", r"JadxRuntimeException|UnsupportedOperationException"),
+                  ("constructor-generation", r"ConstructorVisitor|Method generation error"),
+                  ("simple-code-generation", r"Simple mode code generation failed"),
+                  ("kotlin-metadata", r"KotlinMetadataDecompile|metadata"),
+                  ("null-pointer", r"NullPointerException"),
+              ]
+              for name, pattern in tests:
+                  if re.search(pattern, line, re.I):
+                      return name
+              return "other"
+
+          for label in sorted(labels):
+              lines = (root / f"{label}.log").read_text(errors="replace").splitlines()
+              errors = [line for line in lines if "ERROR -" in line]
+              methods = set()
+              categories = Counter()
+              packages = Counter()
+
+              for line in errors:
+                  categories[classify(line)] += 1
+                  match = re.search(r"(?:method|Method):\s*([^,]+?)(?:, file:|$)", line)
+                  if match:
+                      sig = match.group(1).strip()
+                      methods.add(sig)
+                      packages[".".join(sig.split(".")[:2])] += 1
+
+              method_sets[label] = methods
+              (root / f"{label}-failed-methods.txt").write_text(
+                  "\n".join(sorted(methods)) + ("\n" if methods else "")
+              )
+
+              for kind, count in sorted(categories.items()):
+                  rows.append((label, "error-category", kind, count))
+              for package, count in sorted(packages.items()):
+                  rows.append((label, "package", package, count))
+
+              reported = re.findall(r"finished with errors, count: (\d+)", "\n".join(lines))
+              java_count = sum(1 for _ in Path("output", label).rglob("*.java"))
+              (root / f"{label}-result.txt").write_text(
+                  f"Java files: {java_count}\n"
+                  f"JADX reported errors: {reported[-1] if reported else '0'}\n"
+                  f"Distinct failed method signatures in log: {len(methods)}\n"
+                  f"ERROR log lines: {len(errors)}\n"
+              )
+
+          with (root / "failure-breakdown.csv").open("w", newline="") as f:
+              w = csv.writer(f)
+              w.writerow(["experiment", "breakdown_type", "name", "count"])
+              w.writerows(rows)
+
+          union = set().union(*method_sets.values()) if method_sets else set()
+          common = set.intersection(*method_sets.values()) if method_sets else set()
+          with (root / "cross-experiment-methods.txt").open("w") as f:
+              f.write(f"Union of logged failed methods: {len(union)}\n")
+              f.write(f"Methods logged as failed in every experiment: {len(common)}\n\n")
+              for label, methods in sorted(method_sets.items()):
+                  f.write(f"{label}: {len(methods)} distinct signatures\n")
+              f.write("\nCommon failures:\n")
+              f.writelines(method + "\n" for method in sorted(common))
+
+          print((root / "cross-experiment-methods.txt").read_text())
+          PY
+
+      - name: Package experimental outputs
+        run: |
+          set -euo pipefail
+          for label in simple-high-type-limit restructure-no-inline raw-fallback; do
+            tar --zstd -cf "campx-jadx-$label.tar.zst" -C output "$label"
+          done
+          tar --zstd -cf campx-jadx-deep-diagnostics.tar.zst -C diagnostics .
+          sha256sum campx-jadx-*.tar.zst > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          for file in campx-jadx-*.tar.zst; do
+            size="$(stat -c%s "$file")"
+            test "$size" -lt 1900000000 || { echo "Asset too large: $file"; exit 1; }
+          done
+
+      - name: Publish separate experiment release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTPUT_TAG: ${{ inputs.output_tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$OUTPUT_TAG" --repo prem-k-007/campx-recon >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite it."
+            exit 1
+          fi
+          gh release create "$OUTPUT_TAG" \
+            campx-jadx-simple-high-type-limit.tar.zst \
+            campx-jadx-restructure-no-inline.tar.zst \
+            campx-jadx-raw-fallback.tar.zst \
+            campx-jadx-deep-diagnostics.tar.zst \
+            SHA256SUMS.txt \
+            --repo prem-k-007/campx-recon \
+            --title "CampX JADX deep recovery experiments" \
+            --notes "Three independent JADX recovery experiments against the checksum-verified original DEX. Includes detailed error classification, failed-method lists, full logs and checksums. Earlier releases remain unchanged."
