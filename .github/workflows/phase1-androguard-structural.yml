@@ -1,0 +1,137 @@
+name: CampX Phase 1 - Androguard structural inspection
+
+on:
+  workflow_dispatch:
+    inputs:
+      dex_scope:
+        description: Structural analysis scope
+        type: choice
+        required: true
+        default: primary
+        options:
+          - primary
+          - all
+      render_limit:
+        description: Number of most-complex method CFGs to render as SVG (DOT is saved for every method)
+        type: number
+        required: true
+        default: 75
+      checkpoint_tag:
+        description: Persistent GitHub Release tag used for all stage checkpoints
+        type: string
+        required: true
+        default: phase1-structural-inspection
+
+permissions:
+  contents: write
+
+jobs:
+  structural-inspection:
+    name: DEX-native structural maps and persistent checkpoints
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      CHECKPOINT_TAG: ${{ inputs.checkpoint_tag }}
+      DEX_SCOPE: ${{ inputs.dex_scope }}
+      RENDER_LIMIT: ${{ inputs.render_limit }}
+    steps:
+      - name: Check out analysis script and workflow
+        uses: actions/checkout@v4
+
+      - name: Install Graphviz, zstd and Androguard
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y graphviz zstd gh
+          python3 -m pip install --upgrade --break-system-packages --no-cache-dir "androguard==4.1.4"
+          python3 - <<'PY'
+          import androguard, networkx
+          print("Androguard:", getattr(androguard, "__version__", "unknown"))
+          print("NetworkX:", networkx.__version__)
+          PY
+          dot -V
+          gh --version
+
+      - name: Download and verify preserved original DEX archive
+        run: |
+          set -euo pipefail
+          mkdir -p input/original-dex selected
+          gh release download decompiled-v1.0 \
+            --repo "$REPO" \
+            --pattern campx-original-dex.tar.zst \
+            --dir input
+          echo "416a2933206c27625a1be2d5263045ac6dd55317530c04844fc1c9d1a924f2bb  input/campx-original-dex.tar.zst" | sha256sum -c -
+          tar --zstd -xf input/campx-original-dex.tar.zst -C input/original-dex
+          find input/original-dex -type f -name '*.dex' -print | sort > selected/all-dex-files.txt
+          test "$(wc -l < selected/all-dex-files.txt)" -eq 7
+
+          if [ "$DEX_SCOPE" = "primary" ]; then
+            PRIMARY="$(find input/original-dex -type f -path '*/base/classes.dex' -print -quit)"
+            if [ -z "$PRIMARY" ]; then
+              PRIMARY="$(find input/original-dex -type f -name 'classes.dex' -print | sort | head -n 1)"
+            fi
+            test -n "$PRIMARY" || { echo "Could not locate the primary classes.dex"; exit 1; }
+            printf '%s\n' "$PRIMARY" > selected/selected-dex-files.txt
+          else
+            cp selected/all-dex-files.txt selected/selected-dex-files.txt
+          fi
+
+          echo "DEX scope: $DEX_SCOPE"
+          echo "Selected DEX files:"
+          cat selected/selected-dex-files.txt
+
+      - name: Create or reuse persistent Phase 1 release
+        run: |
+          set -euo pipefail
+          if ! gh release view "$CHECKPOINT_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$CHECKPOINT_TAG" \
+              --repo "$REPO" \
+              --title "CampX Phase 1 - Structural Inspection & Graph Reconstruction" \
+              --notes "Persistent structural-analysis checkpoints. Each completed stage is uploaded separately so results survive later stage failures or cancelled Actions runs. Original DEX/Smali archives remain in decompiled-v1.0. No Java source reconstruction or business-logic interpretation is performed in this phase."
+          fi
+
+          mkdir -p persistent-source
+          cp scripts/phase1_androguard.py persistent-source/
+          cp .github/workflows/phase1-androguard-structural.yml persistent-source/
+          printf 'Phase 1 source snapshot\nAndroguard 4.1.4\nScope: %s\nWorkflow run: %s\n' "$DEX_SCOPE" "$GITHUB_RUN_ID" > persistent-source/README.txt
+          tar --zstd -cf "phase1-source-${GITHUB_RUN_ID}.tar.zst" persistent-source
+          gh release upload "$CHECKPOINT_TAG" "phase1-source-${GITHUB_RUN_ID}.tar.zst" --repo "$REPO" --clobber
+
+      - name: Run structural analysis and checkpoint every completed stage
+        run: |
+          set -euo pipefail
+          mapfile -t dex_files < selected/selected-dex-files.txt
+          args=()
+          for dex in "${dex_files[@]}"; do args+=(--dex "$dex"); done
+          python3 scripts/phase1_androguard.py \
+            "${args[@]}" \
+            --out structural-output \
+            --scope "$DEX_SCOPE" \
+            --repo "$REPO" \
+            --release-tag "$CHECKPOINT_TAG" \
+            --run-id "$GITHUB_RUN_ID" \
+            --render-limit "$RENDER_LIMIT" \
+            2>&1 | tee "phase1-analysis-${GITHUB_RUN_ID}.log"
+
+      - name: Persist run log, selected DEX list and original DEX archive checksum
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p final-run-record
+          touch final-run-record/run-status.txt
+          { echo "run_id=$GITHUB_RUN_ID"; echo "repository=$REPO"; echo "dex_scope=$DEX_SCOPE"; echo "run_status=${{ job.status }}"; } > final-run-record/run-status.txt
+          cp -f "phase1-analysis-${GITHUB_RUN_ID}.log" final-run-record/ 2>/dev/null || true
+          cp -f selected/selected-dex-files.txt selected/all-dex-files.txt final-run-record/ 2>/dev/null || true
+          if [ -f input/campx-original-dex.tar.zst ]; then
+            sha256sum input/campx-original-dex.tar.zst > final-run-record/original-dex-archive.sha256
+          fi
+          if [ -f structural-output/phase1-run-manifest.json ]; then
+            cp structural-output/phase1-run-manifest.json final-run-record/
+          fi
+          tar --zstd -cf "phase1-run-record-${GITHUB_RUN_ID}.tar.zst" final-run-record
+          if gh release view "$CHECKPOINT_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$CHECKPOINT_TAG" "phase1-run-record-${GITHUB_RUN_ID}.tar.zst" \
+              --repo "$REPO" --clobber
+          fi
