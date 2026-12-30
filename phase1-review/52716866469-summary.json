@@ -1,0 +1,362 @@
+{
+  "phase": "CampX Phase 1 \u2014 Complete Structural Inspection & Graph Reconstruction",
+  "scope": "all-seven-dex",
+  "dex_files": [
+    {
+      "path": "input/original-dex/original-dex/base/classes.dex",
+      "sha256": "8064f33190377618b20c42052485e7688e88db7d5bf81596eb61471b67341f45",
+      "bytes": 13252884
+    },
+    {
+      "path": "input/original-dex/original-dex/base/classes2.dex",
+      "sha256": "2254376feb43062ba8262ba2c282e32a841b7ec33851d792e8b03ede69ffe7c0",
+      "bytes": 10268240
+    },
+    {
+      "path": "input/original-dex/original-dex/base/classes3.dex",
+      "sha256": "731a3f0622223a1cc2a15498367050388c0acb4368f984d02931d6ac407445fb",
+      "bytes": 9100724
+    },
+    {
+      "path": "input/original-dex/original-dex/base/classes4.dex",
+      "sha256": "b205355e927d7fff02d2651f4d318d43e52019d54c4d94bd3c3d5d80688acc1b",
+      "bytes": 8728980
+    },
+    {
+      "path": "input/original-dex/original-dex/base/classes5.dex",
+      "sha256": "21d1d6e11d211cc0a22c801ab16c1bf9927fd3ddff7befc794fbfba3ece418a4",
+      "bytes": 11252424
+    },
+    {
+      "path": "input/original-dex/original-dex/base/classes6.dex",
+      "sha256": "50a4f3ed7c323928a69d2e5931ea16ce700e2f2de8815453d72d01b16e465a62",
+      "bytes": 10331600
+    },
+    {
+      "path": "input/original-dex/original-dex/base/classes7.dex",
+      "sha256": "400cb4ab58dac16ff84e6498471448d9d770811bf29ea63b634f02d9ba2c9ef5",
+      "bytes": 373368
+    }
+  ],
+  "apk": {
+    "path": "input/base.apk",
+    "sha256": "f48b6f6ac4ee461541720ae045234abcc822e279b41e6a0822c4aafed4e026e1",
+    "bytes": 81387458
+  },
+  "androguard_version": "4.1.4",
+  "completed_stages": [
+    "01-inventory-and-hierarchy",
+    "02-class-method-field-relationships",
+    "03-branch-switch-exception-aware-cfgs",
+    "04-manifest-entrypoint-mapping",
+    "05-typed-invocation-and-reference-coverage",
+    "06-cross-dex-callgraph-and-static-reachability",
+    "07-structural-validation-and-limitations"
+  ],
+  "stage_summaries": [
+    {
+      "phase": "Phase 1 \u2014 Structural Inspection & Graph Reconstruction",
+      "stage": "01-inventory",
+      "androguard_version": "4.1.4",
+      "dex_files": [
+        {
+          "path": "input/original-dex/original-dex/base/classes.dex",
+          "sha256": "8064f33190377618b20c42052485e7688e88db7d5bf81596eb61471b67341f45",
+          "bytes": 13252884
+        },
+        {
+          "path": "input/original-dex/original-dex/base/classes2.dex",
+          "sha256": "2254376feb43062ba8262ba2c282e32a841b7ec33851d792e8b03ede69ffe7c0",
+          "bytes": 10268240
+        },
+        {
+          "path": "input/original-dex/original-dex/base/classes3.dex",
+          "sha256": "731a3f0622223a1cc2a15498367050388c0acb4368f984d02931d6ac407445fb",
+          "bytes": 9100724
+        },
+        {
+          "path": "input/original-dex/original-dex/base/classes4.dex",
+          "sha256": "b205355e927d7fff02d2651f4d318d43e52019d54c4d94bd3c3d5d80688acc1b",
+          "bytes": 8728980
+        },
+        {
+          "path": "input/original-dex/original-dex/base/classes5.dex",
+          "sha256": "21d1d6e11d211cc0a22c801ab16c1bf9927fd3ddff7befc794fbfba3ece418a4",
+          "bytes": 11252424
+        },
+        {
+          "path": "input/original-dex/original-dex/base/classes6.dex",
+          "sha256": "50a4f3ed7c323928a69d2e5931ea16ce700e2f2de8815453d72d01b16e465a62",
+          "bytes": 10331600
+        },
+        {
+          "path": "input/original-dex/original-dex/base/classes7.dex",
+          "sha256": "400cb4ab58dac16ff84e6498471448d9d770811bf29ea63b634f02d9ba2c9ef5",
+          "bytes": 373368
+        }
+      ],
+      "class_count": 51160,
+      "method_count": 343341,
+      "field_count": 157450,
+      "package_count": 1723,
+      "duplicate_class_definitions": 0,
+      "elapsed_seconds": 5.26,
+      "scope_note": "Structural extraction only. No Java source reconstruction or business-logic interpretation."
+    },
+    {
+      "stage": "02-relationships",
+      "class_nodes": 52773,
+      "class_edges": 269693,
+      "method_nodes_including_external": 372726,
+      "method_call_sites": 1115968,
+      "internal_method_nodes": 343341,
+      "internal_method_edges": 713102,
+      "package_nodes": 1863,
+      "package_edges": 19999,
+      "instantiation_sites": 114576,
+      "class_constant_sites": 10844,
+      "field_access_sites": 561272,
+      "field_access_graph_nodes": 312499,
+      "field_access_graph_edges": 561272,
+      "elapsed_seconds": 118.01,
+      "note": "XREF graphs are static references. Reflection, dynamic dispatch and runtime-generated edges may not be fully resolved."
+    },
+    {
+      "concrete_methods_with_code": 325701,
+      "methods_with_basic_block_graph": 325701,
+      "basic_blocks": 1041267,
+      "normal_cfg_edges": 946551,
+      "exception_cfg_edges": 59249,
+      "exit_edges": 430273,
+      "all_cfg_edges": 1436073,
+      "loop_back_edges": 33027,
+      "unreachable_basic_blocks_from_method_entry": 1582,
+      "dot_graphs_written": 325701,
+      "svg_graphs_rendered": 65,
+      "svg_render_limit": 75,
+      "errors": 10,
+      "note": "True/false branch, switch case/default, explicit try/catch exceptional edges, DFS-proven cycle-closing back edges and intra-method unreachable blocks are recorded. Exception edges conservatively connect each protected basic block to each handler; this is an over-approximation, not an exact per-throw execution trace. Large CSVs are streamed and SVG selection is bounded."
+    }
+  ],
+  "inner_class_candidates_summary": {
+    "class_definitions_scanned": 51160,
+    "class_annotations_scanned": 95583,
+    "relevant_nesting_annotations": 49099,
+    "explicit_enclosing_relationships": 25992,
+    "member_classes_child_links": 12113,
+    "inner_class_annotation_records": 21763,
+    "heuristic_name_pattern_only_candidates": 15625,
+    "annotation_parse_errors": 0,
+    "relationship_evidence_priority": "EnclosingClass/EnclosingMethod/MemberClasses DEX annotations first; '$' class-name heuristic only when explicit parent metadata is absent"
+  },
+  "manifest_summary": {
+    "package": "in.campx.student",
+    "activities": 9,
+    "services": 12,
+    "receivers": 15,
+    "providers": 6,
+    "activity_aliases": 4,
+    "application_classes": 1,
+    "launcher_activities": 1,
+    "manifest_components": 47,
+    "components_found_in_dex": 46,
+    "manifest_callback_candidates": 119,
+    "callback_match_rule": "candidate match by known lifecycle method name; signatures/access semantics are not fully validated"
+  },
+  "deep_analysis_summary": {
+    "internal_method_nodes": 343341,
+    "call_graph_nodes_including_external": 372726,
+    "call_graph_edges_including_call_sites": 1115968,
+    "entrypoint_seeds": 119,
+    "entrypoint_seeds_resolved": 119,
+    "reachable_methods_including_external": 4392,
+    "reachable_internal_methods": 3051,
+    "unreachable_internal_methods": 340290,
+    "invoke_instruction_sites": 1115993,
+    "invoke_sites_with_xref_at_same_offset": 1115968,
+    "invoke_custom_sites_without_xref_expected": 0,
+    "invoke_polymorphic_sites": 0,
+    "invoke_sites_without_xref": 25,
+    "field_access_instruction_sites": 612770,
+    "field_sites_matched_to_xref": 561272,
+    "field_sites_without_matching_xref": 51498,
+    "dynamic_dispatch_indicators": 1069,
+    "native_methods": 802,
+    "call_graph_weakly_connected_components": 40819,
+    "call_graph_largest_weak_component_nodes": 319983,
+    "call_graph_isolated_nodes": 33512,
+    "call_graph_strongly_connected_components": 372210,
+    "class_dependency_connectivity": {
+      "nodes": 52773,
+      "edges": 269693,
+      "weakly_connected_components": 2840,
+      "largest_component_nodes": 49928,
+      "isolated_nodes": 2833
+    },
+    "note": "Static XREF reachability only. Virtual/interface dispatch, reflection, framework callbacks not represented as DEX calls, JNI and runtime-generated code may add edges. Unreachable is not proof of dead code. Invocation records are streamed to CSV to limit peak memory."
+  },
+  "cfg_summary": {
+    "concrete_methods_with_code": 325701,
+    "methods_with_basic_block_graph": 325701,
+    "basic_blocks": 1041267,
+    "normal_cfg_edges": 946551,
+    "exception_cfg_edges": 59249,
+    "exit_edges": 430273,
+    "all_cfg_edges": 1436073,
+    "loop_back_edges": 33027,
+    "unreachable_basic_blocks_from_method_entry": 1582,
+    "dot_graphs_written": 325701,
+    "svg_graphs_rendered": 65,
+    "svg_render_limit": 75,
+    "errors": 10,
+    "note": "True/false branch, switch case/default, explicit try/catch exceptional edges, DFS-proven cycle-closing back edges and intra-method unreachable blocks are recorded. Exception edges conservatively connect each protected basic block to each handler; this is an over-approximation, not an exact per-throw execution trace. Large CSVs are streamed and SVG selection is bounded."
+  },
+  "validation_status": "PASS_WITH_WARNINGS",
+  "validation": {
+    "status": "PASS_WITH_WARNINGS",
+    "checks": [
+      {
+        "name": "exactly_seven_original_dex_files",
+        "status": "PASS",
+        "observed": 7,
+        "expected": 7
+      },
+      {
+        "name": "class_inventory_matches_source_dex",
+        "status": "PASS",
+        "observed": 51160,
+        "expected": 51160
+      },
+      {
+        "name": "method_inventory_matches_source_dex",
+        "status": "PASS",
+        "observed": 343341,
+        "expected": 343341
+      },
+      {
+        "name": "field_inventory_matches_source_dex",
+        "status": "PASS",
+        "observed": 157450,
+        "expected": 157450
+      },
+      {
+        "name": "method_call_graph_covers_every_internal_method",
+        "status": "PASS",
+        "observed": 343341,
+        "expected": 343341
+      },
+      {
+        "name": "invoke_instruction_site_accounting",
+        "status": "PASS",
+        "observed": 1115993,
+        "expected": 1115993
+      },
+      {
+        "name": "field_instruction_site_accounting",
+        "status": "PASS",
+        "observed": 612770,
+        "expected": 612770
+      },
+      {
+        "name": "no_duplicate_class_definitions",
+        "status": "PASS",
+        "observed": 0,
+        "expected": 0
+      },
+      {
+        "name": "nested_class_metadata_scan_covers_all_classes",
+        "status": "PASS",
+        "observed": 51160,
+        "expected": 51160
+      },
+      {
+        "name": "every_code_method_has_cfg",
+        "status": "PASS",
+        "observed": 325701,
+        "expected": 325701
+      },
+      {
+        "name": "cfg_extraction_has_no_errors",
+        "status": "WARN",
+        "observed": 10,
+        "expected": 0
+      },
+      {
+        "name": "manifest_entrypoint_seed_resolution",
+        "status": "PASS",
+        "observed": 119,
+        "expected": 119
+      },
+      {
+        "name": "all_non_custom_invocations_have_xref",
+        "status": "WARN",
+        "observed": 25,
+        "expected": 0
+      },
+      {
+        "name": "all_field_accesses_have_xref",
+        "status": "WARN",
+        "observed": 51498,
+        "expected": 0
+      }
+    ],
+    "source_dex_counts": {
+      "dex_files": 7,
+      "classes": 51160,
+      "methods": 343341,
+      "fields": 157450
+    },
+    "extracted_inventory": {
+      "classes": 51160,
+      "methods": 343341,
+      "fields": 157450,
+      "packages": 1723
+    },
+    "reference_coverage": {
+      "invoke_instruction_sites": 1115993,
+      "invoke_sites_with_xref_at_same_offset": 1115968,
+      "invoke_sites_without_xref": 25,
+      "invoke_custom_sites_without_xref_expected": 0,
+      "field_access_instruction_sites": 612770,
+      "field_sites_matched_to_xref": 561272,
+      "field_sites_without_matching_xref": 51498
+    },
+    "manifest_metrics": {
+      "package": "in.campx.student",
+      "activities": 9,
+      "services": 12,
+      "receivers": 15,
+      "providers": 6,
+      "activity_aliases": 4,
+      "application_classes": 1,
+      "launcher_activities": 1,
+      "manifest_components": 47,
+      "components_found_in_dex": 46,
+      "manifest_callback_candidates": 119,
+      "callback_match_rule": "candidate match by known lifecycle method name; signatures/access semantics are not fully validated"
+    },
+    "nested_class_metadata_metrics": {
+      "class_definitions_scanned": 51160,
+      "class_annotations_scanned": 95583,
+      "relevant_nesting_annotations": 49099,
+      "explicit_enclosing_relationships": 25992,
+      "member_classes_child_links": 12113,
+      "inner_class_annotation_records": 21763,
+      "heuristic_name_pattern_only_candidates": 15625,
+      "annotation_parse_errors": 0,
+      "relationship_evidence_priority": "EnclosingClass/EnclosingMethod/MemberClasses DEX annotations first; '$' class-name heuristic only when explicit parent metadata is absent"
+    },
+    "relationship_metrics_present": true,
+    "limitations": "Static XREF and reachability cannot fully resolve reflection, virtual/interface dispatch, framework callbacks absent from DEX call instructions, JNI, runtime-generated or downloaded code. Manifest callback methods are candidates based on component inheritance and method names, not proof that the Android framework dispatches them. Unreachable methods are not proven dead."
+  },
+  "toolchain": {
+    "python_version": "3.12.3",
+    "platform": "Linux-7.0.0-1018-aws-x86_64-with-glibc2.39",
+    "androguard_version": "4.1.4",
+    "networkx_version": "3.7"
+  },
+  "elapsed_seconds": 1043.14,
+  "structural_only": true,
+  "no_java_decompilation": true,
+  "no_business_logic_interpretation": true
+}
