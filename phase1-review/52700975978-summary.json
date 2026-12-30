@@ -1,0 +1,132 @@
+{
+  "phase": "Phase 1 \u2014 Structural Inspection & Graph Reconstruction",
+  "scope": "all",
+  "dex_files": [
+    {
+      "path": "input/original-dex/original-dex/base/classes.dex",
+      "sha256": "8064f33190377618b20c42052485e7688e88db7d5bf81596eb61471b67341f45",
+      "bytes": 13252884
+    },
+    {
+      "path": "input/original-dex/original-dex/base/classes2.dex",
+      "sha256": "2254376feb43062ba8262ba2c282e32a841b7ec33851d792e8b03ede69ffe7c0",
+      "bytes": 10268240
+    },
+    {
+      "path": "input/original-dex/original-dex/base/classes3.dex",
+      "sha256": "731a3f0622223a1cc2a15498367050388c0acb4368f984d02931d6ac407445fb",
+      "bytes": 9100724
+    },
+    {
+      "path": "input/original-dex/original-dex/base/classes4.dex",
+      "sha256": "b205355e927d7fff02d2651f4d318d43e52019d54c4d94bd3c3d5d80688acc1b",
+      "bytes": 8728980
+    },
+    {
+      "path": "input/original-dex/original-dex/base/classes5.dex",
+      "sha256": "21d1d6e11d211cc0a22c801ab16c1bf9927fd3ddff7befc794fbfba3ece418a4",
+      "bytes": 11252424
+    },
+    {
+      "path": "input/original-dex/original-dex/base/classes6.dex",
+      "sha256": "50a4f3ed7c323928a69d2e5931ea16ce700e2f2de8815453d72d01b16e465a62",
+      "bytes": 10331600
+    },
+    {
+      "path": "input/original-dex/original-dex/base/classes7.dex",
+      "sha256": "400cb4ab58dac16ff84e6498471448d9d770811bf29ea63b634f02d9ba2c9ef5",
+      "bytes": 373368
+    }
+  ],
+  "androguard_version": "4.1.4",
+  "completed_stages": [
+    "01-inventory",
+    "02-relationships",
+    "03-control-flow"
+  ],
+  "stage_summaries": [
+    {
+      "phase": "Phase 1 \u2014 Structural Inspection & Graph Reconstruction",
+      "stage": "01-inventory",
+      "androguard_version": "4.1.4",
+      "dex_files": [
+        {
+          "path": "input/original-dex/original-dex/base/classes.dex",
+          "sha256": "8064f33190377618b20c42052485e7688e88db7d5bf81596eb61471b67341f45",
+          "bytes": 13252884
+        },
+        {
+          "path": "input/original-dex/original-dex/base/classes2.dex",
+          "sha256": "2254376feb43062ba8262ba2c282e32a841b7ec33851d792e8b03ede69ffe7c0",
+          "bytes": 10268240
+        },
+        {
+          "path": "input/original-dex/original-dex/base/classes3.dex",
+          "sha256": "731a3f0622223a1cc2a15498367050388c0acb4368f984d02931d6ac407445fb",
+          "bytes": 9100724
+        },
+        {
+          "path": "input/original-dex/original-dex/base/classes4.dex",
+          "sha256": "b205355e927d7fff02d2651f4d318d43e52019d54c4d94bd3c3d5d80688acc1b",
+          "bytes": 8728980
+        },
+        {
+          "path": "input/original-dex/original-dex/base/classes5.dex",
+          "sha256": "21d1d6e11d211cc0a22c801ab16c1bf9927fd3ddff7befc794fbfba3ece418a4",
+          "bytes": 11252424
+        },
+        {
+          "path": "input/original-dex/original-dex/base/classes6.dex",
+          "sha256": "50a4f3ed7c323928a69d2e5931ea16ce700e2f2de8815453d72d01b16e465a62",
+          "bytes": 10331600
+        },
+        {
+          "path": "input/original-dex/original-dex/base/classes7.dex",
+          "sha256": "400cb4ab58dac16ff84e6498471448d9d770811bf29ea63b634f02d9ba2c9ef5",
+          "bytes": 373368
+        }
+      ],
+      "class_count": 51160,
+      "method_count": 343341,
+      "field_count": 157450,
+      "package_count": 1723,
+      "duplicate_class_definitions": 0,
+      "elapsed_seconds": 6.25,
+      "scope_note": "Structural extraction only. No Java source reconstruction or business-logic interpretation."
+    },
+    {
+      "stage": "02-relationships",
+      "class_nodes": 52773,
+      "class_edges": 269693,
+      "method_nodes_including_external": 372726,
+      "method_call_sites": 1115968,
+      "internal_method_nodes": 343341,
+      "internal_method_edges": 713102,
+      "package_nodes": 1863,
+      "package_edges": 19999,
+      "instantiation_sites": 114576,
+      "class_constant_sites": 10844,
+      "field_access_sites": 561272,
+      "field_access_graph_nodes": 312499,
+      "field_access_graph_edges": 561272,
+      "elapsed_seconds": 144.93,
+      "note": "XREF graphs are static references. Reflection, dynamic dispatch and runtime-generated edges may not be fully resolved."
+    },
+    {
+      "stage": "03-control-flow",
+      "concrete_methods_with_code": 325701,
+      "methods_with_basic_block_graph": 325701,
+      "basic_blocks": 1041267,
+      "cfg_edges_including_exit_edges": 1376824,
+      "dot_graphs_written": 325701,
+      "svg_graphs_rendered": 75,
+      "svg_render_limit": 75,
+      "errors": 0,
+      "elapsed_seconds": 67.79,
+      "note": "Every generated method CFG is preserved as DOT. A bounded subset of the most complex CFGs is rendered to SVG for convenient browsing."
+    }
+  ],
+  "elapsed_seconds": 307.71,
+  "structural_only": true,
+  "no_java_decompilation": true
+}
